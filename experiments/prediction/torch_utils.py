@@ -19,11 +19,19 @@ def get_device() -> torch.device:
 
 
 def make_loader(X: np.ndarray, y: np.ndarray, batch_size: int, shuffle: bool,
-                z: np.ndarray | None = None) -> DataLoader:
-    """构造 DataLoader。z 是可选的逐样本附加量 (如物理包络 P_cs), 会和 X, y 一起成批取出。"""
+                z: np.ndarray | None = None, ts_idx: np.ndarray | None = None) -> DataLoader:
+    """构造 DataLoader。
+
+    z 是可选的逐样本附加量 (如物理包络 P_cs), ts_idx 是可选的样本索引 (在训练
+    循环里按索引取目标时刻的时间戳, 从而构造逐预测步的物理上界 P_cs)。
+    两者都可选; 都不给时 DataLoader 与原来完全一致 (只返回 x, y), 所以
+    --mode mse 的行为逐位不变。
+    """
     tensors = [torch.as_tensor(X, dtype=torch.float32), torch.as_tensor(y, dtype=torch.float32)]
     if z is not None:
         tensors.append(torch.as_tensor(z, dtype=torch.float32))
+    if ts_idx is not None:
+        tensors.append(torch.as_tensor(ts_idx, dtype=torch.long))
     return DataLoader(TensorDataset(*tensors), batch_size=batch_size, shuffle=shuffle)
 
 
@@ -31,7 +39,10 @@ def run_epoch(model, loader, device, optimizer=None, desc=None, loss_fn=None) ->
     """跑一个 epoch, 返回平均损失。
 
     optimizer 为 None 时只评估。默认损失是 MSE; 传入 loss_fn 可以自定义,
-    此时 loss_fn 的签名是 loss_fn(y_pred, y_true, z), z 是 loader 里的第三个张量 (没有则为 None)。
+    此时 loss_fn 的签名是 loss_fn(y_pred, y_true, x, *extra):
+      - x      : 输入窗口张量 (batch, L, F), 已放到 device 上
+      - *extra : loader 里除 x, y 之外的张量 (如 ts_idx), 同样已放到 device 上
+    没有 extra 时写成 loss_fn(y_pred, y_true, x) 即可。
     """
     training = optimizer is not None
     model.train(training)
@@ -41,12 +52,12 @@ def run_epoch(model, loader, device, optimizer=None, desc=None, loss_fn=None) ->
     with torch.set_grad_enabled(training):
         for batch in batches:
             X, y = batch[0].to(device), batch[1].to(device)
-            z = batch[2].to(device) if len(batch) > 2 else None
+            extra = [t.to(device) for t in batch[2:]]
             pred = model(X)
             if loss_fn is None:
                 loss = mse(pred, y)
             else:
-                loss = loss_fn(pred, y, z)
+                loss = loss_fn(pred, y, X, *extra)
             if training:
                 optimizer.zero_grad()
                 loss.backward()
