@@ -74,6 +74,19 @@ LOG_DIR = PROJECT_ROOT / "logs"
 CAPACITY_KW = 390.0                    # 功率标幺化基准 power_pu = power_kw / CAPACITY_KW
 LOOKBACK = {1: 16, 4: 48, 16: 96}      # 预测步长 H -> 回看步数 L (15 min/步)
 
+# ---------------------------------------------------------------------------
+# 站址与 PIEM 默认超参
+# ---------------------------------------------------------------------------
+SITE_LAT = 33.87                       # [假设] 亳州纬度 (°N), 需按实际电站核对
+SITE_LON = 115.78                      # [假设] 亳州经度 (°E)
+SITE_TZ = 8                            # [假设] 东八区 (UTC+8)
+
+# PIEM (物理一致性包络 + 峰值感知损失) 的默认超参, CLI 的默认值也取自这里
+PIEM_DEFAULT_LAMBDA_PHY = 0.1          # [假设] 论文未给具体值, 取量级相当的小权重
+PIEM_DEFAULT_PEAK_THRESHOLD = 0.7      # [假设] 峰值阈值 (p.u.), 对应 0.7 * 390 kW
+PIEM_DEFAULT_PEAK_LAMBDA = 1.5         # [假设] 峰值权重系数 λ
+PIEM_DEFAULT_IRRADIANCE = "ghi"        # 辐照来源: ghi (窗口内历史 GHI) / clearsky
+
 # 默认超参数 (没有搜索结果时使用)
 DEFAULT_PARAMS = {
     "lr": 0.002, "batch_size": 64,
@@ -137,19 +150,30 @@ def load_params(horizon: int) -> dict:
     return dict(DEFAULT_PARAMS)
 
 
-def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
+def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, extra: bool = False,
+                    p_threshold: float = 0.7, p_rated_pu: float = 1.0) -> dict:
     """MSE / MAE / RMSE / MAPE / R2。
 
     MAPE 只在 |y_true| > 0.01 的点上计算, 避免夜间除零。
+
+    extra=True 时额外返回峰值指标 (Power Peak MAE 口径):
+        Peak_MAE : 在 y_true > p_threshold * p_rated_pu 的子集上的 MAE
+        Peak_N   : 该子集的样本数
+    默认 extra=False, 返回结构与原来完全一致 (MSE/MAE/RMSE/MAPE/R2)。
     """
     y_true, y_pred = np.ravel(y_true), np.ravel(y_pred)
     err = y_pred - y_true
     mask = np.abs(y_true) > 0.01
     mse = float(np.mean(err ** 2))
-    return {
+    out = {
         "MSE": mse,
         "MAE": float(np.mean(np.abs(err))),
         "RMSE": float(np.sqrt(mse)),
         "MAPE": float(np.mean(np.abs(err[mask] / y_true[mask])) * 100) if mask.any() else float("nan"),
         "R2": float(1 - np.sum(err ** 2) / np.sum((y_true - y_true.mean()) ** 2)),
     }
+    if extra:
+        peak_mask = y_true > p_threshold * p_rated_pu
+        out["Peak_MAE"] = float(np.mean(np.abs(err[peak_mask]))) if peak_mask.any() else float("nan")
+        out["Peak_N"] = int(peak_mask.sum())
+    return out
