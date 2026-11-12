@@ -1,0 +1,10 @@
+chore(prediction): 补充 H=1/H=4 的 mse / piem / piem_asym 实验产物
+
+- result/prediction/models: h{1,4}_{mse,piem,piem_asym}_seed{42,43,44}.pt 及
+  _history.json, PIEM 模式另存 _piem.json (记录 λ_phy / P_threshold / λ /
+  包络参数 / 辐照来源 / 非对称权重 / 投影阶段)
+- result/prediction/predictions: 对应的 {val,test}.csv 与 _metrics.json
+  (含 projection_stage = after_ensemble、Peak_MAE、夜间非零预测率)
+- result/prediction/figures: 各模式测试集曲线
+- logs: p5_train / p6_evaluate 的运行日志
+- h{1,4}_optuna_metrics.json 用新 p6 重新生成 (指标数值不变, 仅新增字段)

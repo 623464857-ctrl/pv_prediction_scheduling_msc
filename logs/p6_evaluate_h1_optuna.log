@@ -1,14 +1,14 @@
-[INFO] val  seed=42      RMSE=0.0450 MAE=0.0233 R2=0.9673
-[INFO] val  seed=43      RMSE=0.0465 MAE=0.0250 R2=0.9652
-[INFO] val  seed=44      RMSE=0.0481 MAE=0.0265 R2=0.9627
+[INFO] val  seed=42      RMSE=0.0450 MAE=0.0233 R2=0.9673 PeakMAE=0.0402
+[INFO] val  seed=43      RMSE=0.0465 MAE=0.0250 R2=0.9652 PeakMAE=0.0560
+[INFO] val  seed=44      RMSE=0.0481 MAE=0.0265 R2=0.9627 PeakMAE=0.0432
 [INFO] val  单模型均值    RMSE=0.0465 ± 0.0012
-[INFO] val  集成(3个)      RMSE=0.0447 MAE=0.0228 R2=0.9677
-[INFO] val  persistence RMSE=0.0517 MAE=0.0267 R2=0.9569
-[INFO] test seed=42      RMSE=0.0464 MAE=0.0248 R2=0.9592
-[INFO] test seed=43      RMSE=0.0459 MAE=0.0244 R2=0.9602
-[INFO] test seed=44      RMSE=0.0500 MAE=0.0265 R2=0.9528
+[INFO] val  集成(3个)      RMSE=0.0447 MAE=0.0228 R2=0.9677 PeakMAE=0.0442 夜间非零率=99.91%
+[INFO] val  persistence RMSE=0.0517 MAE=0.0267 R2=0.9569 PeakMAE=0.0389 夜间非零率=1.60%
+[INFO] test seed=42      RMSE=0.0464 MAE=0.0248 R2=0.9592 PeakMAE=0.0449
+[INFO] test seed=43      RMSE=0.0459 MAE=0.0244 R2=0.9602 PeakMAE=0.0570
+[INFO] test seed=44      RMSE=0.0500 MAE=0.0265 R2=0.9528 PeakMAE=0.0479
 [INFO] test 单模型均值    RMSE=0.0474 ± 0.0018
-[INFO] test 集成(3个)      RMSE=0.0458 MAE=0.0233 R2=0.9603
-[INFO] test persistence RMSE=0.0517 MAE=0.0261 R2=0.9496
+[INFO] test 集成(3个)      RMSE=0.0458 MAE=0.0233 R2=0.9603 PeakMAE=0.0488 夜间非零率=99.83%
+[INFO] test persistence RMSE=0.0517 MAE=0.0261 R2=0.9496 PeakMAE=0.0426 夜间非零率=1.01%
 [INFO] 测试集: 模型 RMSE 比持续性基准低 11.3%
 [INFO] 预测结果: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\predictions\two_stage_sigma3\h1_optuna_test.csv | 图: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\figures\two_stage_sigma3\h1_optuna_test_curve.png
