@@ -25,32 +25,53 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.common import PRED_FIGURES_DIR, PREDICTIONS_DIR, compute_metrics, sample_dir, setup_logger
-from experiments.prediction.models import build_model, load_base_stats
+from experiments.common import (MODELS_DIR, PRED_FIGURES_DIR, PREDICTIONS_DIR,
+                                PIEM_DEFAULT_PEAK_THRESHOLD, compute_metrics,
+                                sample_dir, setup_logger)
+from experiments.prediction import piem
+from experiments.prediction.models import build_model
 from experiments.prediction.p5_train import load_params_with_mode, model_path
 from experiments.prediction.torch_utils import get_device, predict
 
 plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "PingFang SC", "SimHei", "Microsoft YaHei"]
 plt.rcParams["axes.unicode_minus"] = False
 
+PEAK_THRESHOLD = PIEM_DEFAULT_PEAK_THRESHOLD
 
-def predict_split(horizon: int, mode: str, seeds: list[int], split: str,
-                  residual: bool = False) -> tuple[pd.DataFrame, list[dict]]:
+
+def load_piem_config(horizon: int, mode: str, seed: int) -> piem.PIEMConfig:
+    """读取训练时保存的 PIEM 配置 (与模型同目录的 _piem.json), 保证评估与训练一致。"""
+    path = MODELS_DIR / f"h{horizon}_{mode}_seed{seed}_piem.json"
+    if not path.exists():
+        raise FileNotFoundError(f"缺少 PIEM 配置 {path}, 请先用 p5_train --mode {mode} 训练")
+    return piem.PIEMConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def project_np(y: np.ndarray, p_cs: np.ndarray) -> np.ndarray:
+    """把 numpy 预测投影到物理上界 (与训练时同一个 piem.project)。"""
+    return piem.project(torch.as_tensor(y, dtype=torch.float32),
+                        torch.as_tensor(p_cs, dtype=torch.float32)).numpy()
+
+
+def predict_split(horizon: int, mode: str, seeds: list[int], split: str):
+    """在某个 split 上预测并返回 (长表, 每个 seed 的指标, 投影阶段)。
+
+    PIEM 模式的处理:
+      - 集成平均之后对 y_pred 做硬投影 (projection_stage = "after_ensemble");
+      - 单模型指标也各自投影一次 (per_seed_projection = "per_seed"),
+        这样 metrics.json 里出现的每一个预测值都是逐点可行的。
+    """
     d = sample_dir(horizon)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     X, y = np.load(d / f"X_{split}.npy"), np.load(d / f"y_{split}.npy")
-    params, device = load_params_with_mode(horizon, mode, residual=residual), get_device()
-    base_stats = load_base_stats(d) if residual else None
+    params, device = load_params_with_mode(horizon, mode), get_device()
 
     preds = []
     for seed in seeds:
-        model = build_model(meta["n_features"], meta["lookback"], horizon, params,
-                            residual=residual, base_stats=base_stats)
-        model.load_state_dict(torch.load(model_path(horizon, mode, seed, residual=residual),
-                                         map_location=device, weights_only=True))
+        model = build_model(meta["n_features"], meta["lookback"], horizon, params)
+        model.load_state_dict(torch.load(model_path(horizon, mode, seed), map_location=device, weights_only=True))
         preds.append(predict(model, X, device))
-    y_pred = np.mean(preds, axis=0)
-    per_seed = [{"seed": s, **compute_metrics(y, p)} for s, p in zip(seeds, preds)]
+    y_pred_raw = np.mean(preds, axis=0)
 
     # 持续性基准: 输入窗口最后一步的 power_pu_lag_0 (特征 0), 先反标准化
     sp = json.loads((d / "scaler_params.json").read_text(encoding="utf-8"))
@@ -59,13 +80,30 @@ def predict_split(horizon: int, mode: str, seeds: list[int], split: str,
     # 展开成长表: 每个样本的第 k 步, 目标时刻 = 第 1 个预测点 + (k-1)*15min
     first_ts = pd.to_datetime(pd.read_csv(d / f"{split}_timestamps.csv")["timestamp"]).to_numpy()
     steps = np.tile(np.arange(1, horizon + 1), len(first_ts))
-    return pd.DataFrame({
+
+    projection_stage, per_seed_projection = None, None
+    if "piem" in mode:
+        cfg = load_piem_config(horizon, mode, seeds[0])
+        builder = piem.PcsBuilder(cfg, sp["x_mean"], sp["x_std"], sp["feature_cols"])
+        # 目标时刻矩阵 (n, H): 第 1 个预测点 + (k-1)*15min
+        target_ts = first_ts[:, None] + np.arange(horizon) * np.timedelta64(15, "m")
+        ta, ghi = builder.last_frame_weather(X)          # 只用输入窗口最后一帧 (严格因果)
+        p_cs = builder.build(target_ts, ta, ghi)          # (n, H) 逐预测步展开
+        y_pred = project_np(y_pred_raw, p_cs)              # 集成后投影
+        preds = [project_np(p, p_cs) for p in preds]       # 单模型各自投影
+        projection_stage, per_seed_projection = "after_ensemble", "per_seed"
+    else:
+        y_pred = y_pred_raw
+
+    per_seed = [{"seed": s, **compute_metrics(y, p, extra=True)} for s, p in zip(seeds, preds)]
+    df = pd.DataFrame({
         "timestamp": np.repeat(first_ts, horizon) + (steps - 1) * np.timedelta64(15, "m"),
         "step": steps,
         "y_true": y.ravel(),
         "y_pred": y_pred.ravel(),
         "y_persist": np.repeat(last_power, horizon),
-    }), per_seed
+    })
+    return df, per_seed, projection_stage, per_seed_projection
 
 
 def plot_test(df: pd.DataFrame, horizon: int, mode: str, metrics: dict, out: Path) -> None:
@@ -91,44 +129,58 @@ def main():
     parser = argparse.ArgumentParser(description="评估 CNN-BiLSTM")
     parser.add_argument("--horizon", type=int, default=1, choices=[1, 4, 16])
     parser.add_argument("--mode", type=str, default="optuna",
-                        choices=["optuna", "afsa", "hybrid"],
-                        help="超参数来源模式: optuna/afsa/hybrid")
+                        choices=["optuna", "afsa", "hybrid", "mse", "piem", "piem_asym"],
+                        help="超参数来源模式: optuna/afsa/hybrid/mse (损失都是 MSE); "
+                             "piem/piem_asym: 评估时对预测做物理投影")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42])
-    parser.add_argument("--residual", action="store_true",
-                        help="评估残差模型 (对应 p5_train --residual 训出的 *_res.pt)")
     args = parser.parse_args()
     h = args.horizon
     m = args.mode
-    # 直接预测沿用原来的文件名, 残差模式加 _res 后缀 (避免覆盖已有结果)
-    tag = "_res" if args.residual else ""
-    logger = setup_logger(f"p6_evaluate_{m}{tag}", f"p6_evaluate_h{h}_{m}{tag}.log")
+    logger = setup_logger(f"p6_evaluate_{m}", f"p6_evaluate_h{h}_{m}.log")
 
     PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
-    result = {"horizon": h, "mode": m, "seeds": args.seeds, "residual": args.residual}
+    result = {"horizon": h, "mode": m, "seeds": args.seeds,
+              "projection_stage": None, "per_seed_projection": None,
+              "night_mask": "solar_elevation<=0", "peak_threshold": PEAK_THRESHOLD}
     for split in ("val", "test"):
-        df, per_seed = predict_split(h, m, args.seeds, split, residual=args.residual)
-        df.to_csv(PREDICTIONS_DIR / f"h{h}_{m}{tag}_{split}.csv", index=False)
-        result[split] = {"model": compute_metrics(df["y_true"], df["y_pred"]),
-                         "persistence": compute_metrics(df["y_true"], df["y_persist"])}
+        df, per_seed, proj_stage, per_seed_proj = predict_split(h, m, args.seeds, split)
+        df.to_csv(PREDICTIONS_DIR / f"h{h}_{m}_{split}.csv", index=False)
+        result["projection_stage"] = proj_stage
+        result["per_seed_projection"] = per_seed_proj
+
+        # 夜间 (太阳高度角 <= 0) 的非零预测率: PIEM 硬投影后应为 0
+        night = piem.solar_elevation(df["timestamp"].to_numpy()) <= 0
+        night_rate = {}
+        for name, col in (("model", "y_pred"), ("persistence", "y_persist")):
+            night_rate[name] = float(np.mean(np.abs(df[col].to_numpy()[night]) > 1e-6)) if night.any() else float("nan")
+        result[split] = {"model": compute_metrics(df["y_true"], df["y_pred"], extra=True,
+                                                  p_threshold=PEAK_THRESHOLD),
+                         "persistence": compute_metrics(df["y_true"], df["y_persist"], extra=True,
+                                                      p_threshold=PEAK_THRESHOLD),
+                         "night_rows": int(night.sum()),
+                         "night_nonzero_rate": night_rate}
         if len(args.seeds) > 1:
             result[split]["per_seed"] = per_seed
             rmse = [r["RMSE"] for r in per_seed]
             for r in per_seed:
-                logger.info("%-4s seed=%-5d   RMSE=%.4f MAE=%.4f R2=%.4f", split, r["seed"], r["RMSE"], r["MAE"], r["R2"])
+                logger.info("%-4s seed=%-5d   RMSE=%.4f MAE=%.4f R2=%.4f PeakMAE=%.4f",
+                            split, r["seed"], r["RMSE"], r["MAE"], r["R2"], r["Peak_MAE"])
             logger.info("%-4s 单模型均值    RMSE=%.4f ± %.4f", split, np.mean(rmse), np.std(rmse))
         for name in ("model", "persistence"):
             met = result[split][name]
             label = f"集成({len(args.seeds)}个)" if name == "model" and len(args.seeds) > 1 else name
-            logger.info("%-4s %-11s RMSE=%.4f MAE=%.4f R2=%.4f", split, label, met["RMSE"], met["MAE"], met["R2"])
+            logger.info("%-4s %-11s RMSE=%.4f MAE=%.4f R2=%.4f PeakMAE=%.4f 夜间非零率=%.2f%%",
+                        split, label, met["RMSE"], met["MAE"], met["R2"], met["Peak_MAE"],
+                        night_rate[name] * 100)
     test = result["test"]
     skill = 1 - test["model"]["RMSE"] / test["persistence"]["RMSE"]
     logger.info("测试集: 模型 RMSE 比持续性基准低 %.1f%%", skill * 100)
 
-    metrics_file = PREDICTIONS_DIR / f"h{h}_{m}{tag}_metrics.json"
-    fig_file = PRED_FIGURES_DIR / f"h{h}_{m}{tag}_test_curve.png"
+    metrics_file = PREDICTIONS_DIR / f"h{h}_{m}_metrics.json"
+    fig_file = PRED_FIGURES_DIR / f"h{h}_{m}_test_curve.png"
     metrics_file.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     plot_test(df, h, m, test, fig_file)
-    logger.info("预测结果: %s | 图: %s", PREDICTIONS_DIR / f"h{h}_{m}{tag}_test.csv", fig_file)
+    logger.info("预测结果: %s | 图: %s", PREDICTIONS_DIR / f"h{h}_{m}_test.csv", fig_file)
 
 
 if __name__ == "__main__":
