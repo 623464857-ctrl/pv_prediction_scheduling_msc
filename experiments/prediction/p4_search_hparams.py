@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from experiments.common import (DEFAULT_PARAMS, PARAMS_DIR, PRED_FIGURES_DIR, params_path,
                                 sample_dir, set_seed, setup_logger)
 from experiments.prediction.afsa import AFSA
-from experiments.prediction.models import build_model
+from experiments.prediction.models import build_model, load_base_stats
 from experiments.prediction.torch_utils import get_device, make_loader, train_with_early_stop
 
 plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "PingFang SC", "SimHei", "Microsoft YaHei"]
@@ -74,13 +74,15 @@ def to_search_params(p: dict) -> dict:
 class Objective:
     """训练一次模型并返回验证集最小 MSE; 结果按超参数缓存, 同一组合不重复训练。"""
 
-    def __init__(self, horizon: int, logger, pbar):
+    def __init__(self, horizon: int, logger, pbar, residual: bool = False):
         d = sample_dir(horizon)
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
         self.X_train, self.y_train = np.load(d / "X_train.npy"), np.load(d / "y_train.npy")
         self.X_val, self.y_val = np.load(d / "X_val.npy"), np.load(d / "y_val.npy")
         self.n_features, self.lookback, self.horizon = meta["n_features"], meta["lookback"], horizon
         self.device, self.logger, self.pbar = get_device(), logger, pbar
+        self.residual = residual
+        self.base_stats = load_base_stats(d) if residual else None
         self.cache: dict[str, float] = {}
         self.history: list[dict] = []
         self.stage = ""
@@ -95,7 +97,8 @@ class Objective:
 
         set_seed(SEED)
         mp = to_model_params(p)
-        model = build_model(self.n_features, self.lookback, self.horizon, mp)
+        model = build_model(self.n_features, self.lookback, self.horizon, mp,
+                            residual=self.residual, base_stats=self.base_stats)
         bs = int(mp["batch_size"])
         t0 = time.time()
         _, hist = train_with_early_stop(
@@ -193,7 +196,7 @@ def plot_curve(hist: pd.DataFrame, out: Path, mode: str) -> None:
     plt.close(fig)
 
 
-def save_results(objective: Objective, horizon: int, mode: str, total_trials: int):
+def save_results(objective: Objective, horizon: int, mode: str, total_trials: int, residual: bool = False):
     """保存搜索结果到文件。"""
     hist = pd.DataFrame(objective.history)
     best = hist.loc[hist["val_loss"].idxmin()]
@@ -202,12 +205,12 @@ def save_results(objective: Objective, horizon: int, mode: str, total_trials: in
     default_loss = objective.cache[json.dumps(to_search_params(DEFAULT_PARAMS), sort_keys=True)]
 
     PARAMS_DIR.mkdir(parents=True, exist_ok=True)
-    
-    # 模式特定的文件名
-    hist_file = PARAMS_DIR / f"search_history_h{horizon}_{mode}.csv"
-    params_file = PARAMS_DIR / f"best_params_h{horizon}_{mode}.json"
-    fig_file = PRED_FIGURES_DIR / f"h{horizon}_search_curve_{mode}.png"
-    
+
+    # 模式特定的文件名 (残差搜索结果单独存, 不覆盖直接预测的搜索结果)
+    suffix = "_res" if residual else ""
+    hist_file = PARAMS_DIR / f"search_history_h{horizon}_{mode}{suffix}.csv"
+    params_file = PARAMS_DIR / f"best_params_h{horizon}_{mode}{suffix}.json"
+    fig_file = PRED_FIGURES_DIR / f"h{horizon}_search_curve_{mode}{suffix}.png"    
     hist.to_csv(hist_file, index=False)
     
     result = {
@@ -242,11 +245,14 @@ def main():
                         help="AFSA 鱼群数量 (mode=afsa)")
     parser.add_argument("--afsa-iter", type=int, default=20,
                         help="AFSA 最大迭代次数 (mode=afsa)")
+    parser.add_argument("--residual", action="store_true",
+                        help="在显式残差模型上搜索超参 (结果存 *_res.json, 不覆盖直接预测的结果)")
     args = parser.parse_args()
     
     h = args.horizon
     mode = args.mode
-    logger = setup_logger(f"p4_search_{mode}", f"p4_search_h{h}_{mode}.log")
+    tag = "_res" if args.residual else ""
+    logger = setup_logger(f"p4_search_{mode}{tag}", f"p4_search_h{h}_{mode}{tag}.log")
     
     # 根据模式设置进度条总数
     if mode == "optuna":
@@ -264,7 +270,9 @@ def main():
     logger.info("=" * 60)
     
     pbar = tqdm(total=total, desc=f"搜索进度 ({mode})", unit="次", dynamic_ncols=True)
-    objective = Objective(h, logger, pbar)
+    objective = Objective(h, logger, pbar, residual=args.residual)
+    if args.residual:
+        logger.info("在显式残差模型 (基准 + 增量) 上搜索超参")
 
     if mode == "optuna":
         # ---- 模式 1: 单 Optuna ------------------------------------------------
@@ -295,7 +303,7 @@ def main():
     pbar.close()
 
     # ---- 保存结果 -------------------------------------------------------------
-    best, best_params, default_loss = save_results(objective, h, mode, total_trials)
+    best, best_params, default_loss = save_results(objective, h, mode, total_trials, residual=args.residual)
     
     logger.info("-" * 60)
     logger.info("搜索完成! 模式: %s, 总评估次数: %d", mode.upper(), total_trials)
@@ -304,10 +312,11 @@ def main():
                 best["val_loss"], best["stage"],
                 (1 - best["val_loss"] / default_loss) * 100)
     logger.info("最优参数: %s", best_params)
+    suffix = "_res" if args.residual else ""
     logger.info("结果已保存:")
-    logger.info("  - 历史记录: %s", PARAMS_DIR / f"search_history_h{h}_{mode}.csv")
-    logger.info("  - 最优参数: %s", PARAMS_DIR / f"best_params_h{h}_{mode}.json")
-    logger.info("  - 收敛曲线: %s", PRED_FIGURES_DIR / f"h{h}_search_curve_{mode}.png")
+    logger.info("  - 历史记录: %s", PARAMS_DIR / f"search_history_h{h}_{mode}{suffix}.csv")
+    logger.info("  - 最优参数: %s", PARAMS_DIR / f"best_params_h{h}_{mode}{suffix}.json")
+    logger.info("  - 收敛曲线: %s", PRED_FIGURES_DIR / f"h{h}_search_curve_{mode}{suffix}.png")
 
 
 if __name__ == "__main__":

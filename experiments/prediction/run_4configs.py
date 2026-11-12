@@ -102,16 +102,19 @@ def reset_config_suffix() -> None:
     COMMON_PY.write_text(content, encoding="utf-8")
 
 
-def collect_metrics(cfg_name: str, horizon: int, mode: str) -> dict:
+def collect_metrics(cfg_name: str, horizon: int, mode: str, residual: bool = False) -> dict:
     """从 p6 的 metrics JSON 中读取结果（使用配置特定的路径）"""
     # 配置特定的 PREDICTIONS_DIR
     predictions_dir = PRED_RESULT_DIR / "predictions" / cfg_name
-    metrics_file = predictions_dir / f"h{horizon}_{mode}_metrics.json"
-    if not metrics_file.exists():
-        # 尝试默认路径（无后缀）
-        metrics_file = PRED_RESULT_DIR / "predictions" / f"h{horizon}_{mode}_metrics.json"
-    if not metrics_file.exists():
-        log(f"  警告: 找不到 metrics 文件 {metrics_file}")
+    # 直接预测沿用原文件名, 残差模式加 _res 后缀
+    suffix = "_res" if residual else ""
+    candidates = [
+        predictions_dir / f"h{horizon}_{mode}{suffix}_metrics.json",
+        PRED_RESULT_DIR / "predictions" / f"h{horizon}_{mode}{suffix}_metrics.json",
+    ]
+    metrics_file = next((p for p in candidates if p.exists()), None)
+    if metrics_file is None:
+        log(f"  警告: 找不到 metrics 文件 {candidates[0]}")
         return {}
     data = json.loads(metrics_file.read_text(encoding="utf-8"))
     test = data.get("test", {})
@@ -131,6 +134,13 @@ def collect_metrics(cfg_name: str, horizon: int, mode: str) -> dict:
 
 
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="2配置对比实验运行器")
+    parser.add_argument("--residual", action="store_true",
+                        help="整条流程使用显式残差模型 (基准 + 增量)")
+    args = parser.parse_args()
+
     t_start = time.time()
     print("=" * 70)
     print("2配置对比实验")
@@ -138,7 +148,8 @@ def main():
     print(f"配置列表:")
     for i, cfg in enumerate(CONFIGS, 1):
         print(f"  {i}. {cfg['name']:20s}  method={cfg['method']:10s}  sigma={cfg['sigma']}")
-    print(f"预测步长: H={DEFAULT_HORIZONS}, 模式={DEFAULT_MODE}, seed={DEFAULT_SEED}")
+    print(f"预测步长: H={DEFAULT_HORIZONS}, 模式={DEFAULT_MODE}, seed={DEFAULT_SEED}, "
+          f"残差={args.residual}")
     print("=" * 70)
 
     results = {}
@@ -201,9 +212,10 @@ def main():
 
             # 5. 运行 p4 超参数搜索 (Optuna 模式)
             log(f"Step 4/4: 运行 p4-p6 (搜索+训练+评估)")
+            res_flag = ["--residual"] if args.residual else []
             r = run_cmd(
                 [sys.executable, "-m", "experiments.prediction.p4_search_hparams",
-                 "--horizon", str(horizon), "--mode", DEFAULT_MODE],
+                 "--horizon", str(horizon), "--mode", DEFAULT_MODE] + res_flag,
                 f"p4_search_hparams [{cfg_name}] H={horizon} mode={DEFAULT_MODE}",
                 timeout=3600,
             )
@@ -217,7 +229,7 @@ def main():
             r = run_cmd(
                 [sys.executable, "-m", "experiments.prediction.p5_train",
                  "--horizon", str(horizon), "--mode", DEFAULT_MODE,
-                 "--seeds", str(DEFAULT_SEED)],
+                 "--seeds", str(DEFAULT_SEED)] + res_flag,
                 f"p5_train [{cfg_name}] H={horizon} mode={DEFAULT_MODE} seed={DEFAULT_SEED}",
                 timeout=3600,
             )
@@ -230,7 +242,7 @@ def main():
             r = run_cmd(
                 [sys.executable, "-m", "experiments.prediction.p6_evaluate",
                  "--horizon", str(horizon), "--mode", DEFAULT_MODE,
-                 "--seeds", str(DEFAULT_SEED)],
+                 "--seeds", str(DEFAULT_SEED)] + res_flag,
                 f"p6_evaluate [{cfg_name}] H={horizon} mode={DEFAULT_MODE}",
                 timeout=600,
             )
@@ -240,7 +252,7 @@ def main():
                 continue
 
             # 收集结果
-            metrics = collect_metrics(cfg_name, horizon, DEFAULT_MODE)
+            metrics = collect_metrics(cfg_name, horizon, DEFAULT_MODE, residual=args.residual)
             results.setdefault(cfg_name, {})[f"H{horizon}"] = metrics
             log(f"  H={horizon} 结果: RMSE={metrics.get('RMSE')}, MAE={metrics.get('MAE')}, R2={metrics.get('R2')}")
 

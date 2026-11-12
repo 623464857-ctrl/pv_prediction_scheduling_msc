@@ -26,7 +26,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from experiments.common import PRED_FIGURES_DIR, PREDICTIONS_DIR, compute_metrics, sample_dir, setup_logger
-from experiments.prediction.models import build_model
+from experiments.prediction.models import build_model, load_base_stats
 from experiments.prediction.p5_train import load_params_with_mode, model_path
 from experiments.prediction.torch_utils import get_device, predict
 
@@ -34,16 +34,20 @@ plt.rcParams["font.sans-serif"] = ["Arial Unicode MS", "PingFang SC", "SimHei", 
 plt.rcParams["axes.unicode_minus"] = False
 
 
-def predict_split(horizon: int, mode: str, seeds: list[int], split: str) -> tuple[pd.DataFrame, list[dict]]:
+def predict_split(horizon: int, mode: str, seeds: list[int], split: str,
+                  residual: bool = False) -> tuple[pd.DataFrame, list[dict]]:
     d = sample_dir(horizon)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     X, y = np.load(d / f"X_{split}.npy"), np.load(d / f"y_{split}.npy")
-    params, device = load_params_with_mode(horizon, mode), get_device()
+    params, device = load_params_with_mode(horizon, mode, residual=residual), get_device()
+    base_stats = load_base_stats(d) if residual else None
 
     preds = []
     for seed in seeds:
-        model = build_model(meta["n_features"], meta["lookback"], horizon, params)
-        model.load_state_dict(torch.load(model_path(horizon, mode, seed), map_location=device, weights_only=True))
+        model = build_model(meta["n_features"], meta["lookback"], horizon, params,
+                            residual=residual, base_stats=base_stats)
+        model.load_state_dict(torch.load(model_path(horizon, mode, seed, residual=residual),
+                                         map_location=device, weights_only=True))
         preds.append(predict(model, X, device))
     y_pred = np.mean(preds, axis=0)
     per_seed = [{"seed": s, **compute_metrics(y, p)} for s, p in zip(seeds, preds)]
@@ -90,16 +94,20 @@ def main():
                         choices=["optuna", "afsa", "hybrid"],
                         help="超参数来源模式: optuna/afsa/hybrid")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42])
+    parser.add_argument("--residual", action="store_true",
+                        help="评估残差模型 (对应 p5_train --residual 训出的 *_res.pt)")
     args = parser.parse_args()
     h = args.horizon
     m = args.mode
-    logger = setup_logger(f"p6_evaluate_{m}", f"p6_evaluate_h{h}_{m}.log")
+    # 直接预测沿用原来的文件名, 残差模式加 _res 后缀 (避免覆盖已有结果)
+    tag = "_res" if args.residual else ""
+    logger = setup_logger(f"p6_evaluate_{m}{tag}", f"p6_evaluate_h{h}_{m}{tag}.log")
 
     PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
-    result = {"horizon": h, "mode": m, "seeds": args.seeds}
+    result = {"horizon": h, "mode": m, "seeds": args.seeds, "residual": args.residual}
     for split in ("val", "test"):
-        df, per_seed = predict_split(h, m, args.seeds, split)
-        df.to_csv(PREDICTIONS_DIR / f"h{h}_{m}_{split}.csv", index=False)
+        df, per_seed = predict_split(h, m, args.seeds, split, residual=args.residual)
+        df.to_csv(PREDICTIONS_DIR / f"h{h}_{m}{tag}_{split}.csv", index=False)
         result[split] = {"model": compute_metrics(df["y_true"], df["y_pred"]),
                          "persistence": compute_metrics(df["y_true"], df["y_persist"])}
         if len(args.seeds) > 1:
@@ -116,11 +124,11 @@ def main():
     skill = 1 - test["model"]["RMSE"] / test["persistence"]["RMSE"]
     logger.info("测试集: 模型 RMSE 比持续性基准低 %.1f%%", skill * 100)
 
-    metrics_file = PREDICTIONS_DIR / f"h{h}_{m}_metrics.json"
-    fig_file = PRED_FIGURES_DIR / f"h{h}_{m}_test_curve.png"
+    metrics_file = PREDICTIONS_DIR / f"h{h}_{m}{tag}_metrics.json"
+    fig_file = PRED_FIGURES_DIR / f"h{h}_{m}{tag}_test_curve.png"
     metrics_file.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     plot_test(df, h, m, test, fig_file)
-    logger.info("预测结果: %s | 图: %s", PREDICTIONS_DIR / f"h{h}_{m}_test.csv", fig_file)
+    logger.info("预测结果: %s | 图: %s", PREDICTIONS_DIR / f"h{h}_{m}{tag}_test.csv", fig_file)
 
 
 if __name__ == "__main__":

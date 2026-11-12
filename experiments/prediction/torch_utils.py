@@ -18,22 +18,35 @@ def get_device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def make_loader(X: np.ndarray, y: np.ndarray, batch_size: int, shuffle: bool) -> DataLoader:
-    dataset = TensorDataset(torch.as_tensor(X, dtype=torch.float32), torch.as_tensor(y, dtype=torch.float32))
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
+def make_loader(X: np.ndarray, y: np.ndarray, batch_size: int, shuffle: bool,
+                z: np.ndarray | None = None) -> DataLoader:
+    """构造 DataLoader。z 是可选的逐样本附加量 (如物理包络 P_cs), 会和 X, y 一起成批取出。"""
+    tensors = [torch.as_tensor(X, dtype=torch.float32), torch.as_tensor(y, dtype=torch.float32)]
+    if z is not None:
+        tensors.append(torch.as_tensor(z, dtype=torch.float32))
+    return DataLoader(TensorDataset(*tensors), batch_size=batch_size, shuffle=shuffle)
 
 
-def run_epoch(model, loader, device, optimizer=None, desc=None) -> float:
-    """跑一个 epoch, 返回平均 MSE。传入 optimizer 时训练, 否则只计算损失。"""
+def run_epoch(model, loader, device, optimizer=None, desc=None, loss_fn=None) -> float:
+    """跑一个 epoch, 返回平均损失。
+
+    optimizer 为 None 时只评估。默认损失是 MSE; 传入 loss_fn 可以自定义,
+    此时 loss_fn 的签名是 loss_fn(y_pred, y_true, z), z 是 loader 里的第三个张量 (没有则为 None)。
+    """
     training = optimizer is not None
     model.train(training)
-    loss_fn = nn.MSELoss()
+    mse = nn.MSELoss()
     total, n = 0.0, 0
     batches = tqdm(loader, desc=desc, unit="batch", leave=False, dynamic_ncols=True) if desc else loader
     with torch.set_grad_enabled(training):
-        for X, y in batches:
-            X, y = X.to(device), y.to(device)
-            loss = loss_fn(model(X), y)
+        for batch in batches:
+            X, y = batch[0].to(device), batch[1].to(device)
+            z = batch[2].to(device) if len(batch) > 2 else None
+            pred = model(X)
+            if loss_fn is None:
+                loss = mse(pred, y)
+            else:
+                loss = loss_fn(pred, y, z)
             if training:
                 optimizer.zero_grad()
                 loss.backward()
@@ -54,6 +67,7 @@ def train_with_early_stop(
     patience: int = 5,
     device: torch.device | None = None,
     progress: bool = False,
+    loss_fn=None,
 ) -> tuple[nn.Module, list[dict]]:
     """Adam + ReduceLROnPlateau, 验证损失连续 patience 个 epoch 不下降就停止, 返回验证集最优的权重。"""
     device = device or get_device()
@@ -65,8 +79,8 @@ def train_with_early_stop(
     for epoch in range(1, max_epochs + 1):
         t0 = time.time()
         desc = f"Epoch {epoch}/{max_epochs}" if progress else None
-        train_loss = run_epoch(model, train_loader, device, optimizer, desc)
-        val_loss = run_epoch(model, val_loader, device)
+        train_loss = run_epoch(model, train_loader, device, optimizer, desc, loss_fn)
+        val_loss = run_epoch(model, val_loader, device, loss_fn=loss_fn)
         scheduler.step(val_loss)
         history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
                         "lr": optimizer.param_groups[0]["lr"], "time_sec": time.time() - t0})

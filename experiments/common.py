@@ -138,13 +138,18 @@ def load_params(horizon: int) -> dict:
 
 
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
-    """MAE / RMSE / MAPE / R2。MAPE 只在 |y_true| > 0.01 的点上计算, 避免夜间除零。"""
+    """MSE / MAE / RMSE / MAPE / R2。
+
+    MAPE 只在 |y_true| > 0.01 的点上计算, 避免夜间除零。
+    """
     y_true, y_pred = np.ravel(y_true), np.ravel(y_pred)
     err = y_pred - y_true
     mask = np.abs(y_true) > 0.01
+    mse = float(np.mean(err ** 2))
     return {
+        "MSE": mse,
         "MAE": float(np.mean(np.abs(err))),
-        "RMSE": float(np.sqrt(np.mean(err ** 2))),
+        "RMSE": float(np.sqrt(mse)),
         "MAPE": float(np.mean(np.abs(err[mask] / y_true[mask])) * 100) if mask.any() else float("nan"),
         "R2": float(1 - np.sum(err ** 2) / np.sum((y_true - y_true.mean()) ** 2)),
     }

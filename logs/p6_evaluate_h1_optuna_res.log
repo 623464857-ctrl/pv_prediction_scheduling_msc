@@ -1,0 +1,14 @@
+[INFO] val  seed=42      RMSE=0.0409 MAE=0.0201 R2=0.9730
+[INFO] val  seed=43      RMSE=0.0416 MAE=0.0199 R2=0.9721
+[INFO] val  seed=44      RMSE=0.0412 MAE=0.0197 R2=0.9727
+[INFO] val  单模型均值    RMSE=0.0412 ± 0.0003
+[INFO] val  集成(3个)      RMSE=0.0408 MAE=0.0192 R2=0.9731
+[INFO] val  persistence RMSE=0.0517 MAE=0.0267 R2=0.9569
+[INFO] test seed=42      RMSE=0.0425 MAE=0.0217 R2=0.9659
+[INFO] test seed=43      RMSE=0.0432 MAE=0.0214 R2=0.9647
+[INFO] test seed=44      RMSE=0.0427 MAE=0.0213 R2=0.9655
+[INFO] test 单模型均值    RMSE=0.0428 ± 0.0003
+[INFO] test 集成(3个)      RMSE=0.0425 MAE=0.0208 R2=0.9659
+[INFO] test persistence RMSE=0.0517 MAE=0.0261 R2=0.9496
+[INFO] 测试集: 模型 RMSE 比持续性基准低 17.8%
+[INFO] 预测结果: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\predictions\two_stage_sigma3\h1_optuna_res_test.csv | 图: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\figures\two_stage_sigma3\h1_optuna_res_test_curve.png
