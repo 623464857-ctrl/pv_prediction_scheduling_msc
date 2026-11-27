@@ -1,0 +1,14 @@
+[INFO] val  seed=42      RMSE=0.0967 MAE=0.0520 R2=0.8508 PeakMAE=0.1325
+[INFO] val  seed=43      RMSE=0.0999 MAE=0.0542 R2=0.8406 PeakMAE=0.1460
+[INFO] val  seed=44      RMSE=0.1015 MAE=0.0555 R2=0.8356 PeakMAE=0.1767
+[INFO] val  单模型均值    RMSE=0.0994 ± 0.0020
+[INFO] val  集成(3个)      RMSE=0.0980 MAE=0.0531 R2=0.8467 PeakMAE=0.1515 夜间非零率=0.00%
+[INFO] val  persistence RMSE=0.1941 MAE=0.1188 R2=0.3987 PeakMAE=0.1852 夜间非零率=19.78%
+[INFO] test seed=42      RMSE=0.0956 MAE=0.0504 R2=0.8255 PeakMAE=0.1494
+[INFO] test seed=43      RMSE=0.0989 MAE=0.0525 R2=0.8132 PeakMAE=0.1647
+[INFO] test seed=44      RMSE=0.0978 MAE=0.0517 R2=0.8175 PeakMAE=0.1767
+[INFO] test 单模型均值    RMSE=0.0974 ± 0.0014
+[INFO] test 集成(3个)      RMSE=0.0964 MAE=0.0509 R2=0.8226 PeakMAE=0.1629 夜间非零率=0.00%
+[INFO] test persistence RMSE=0.1844 MAE=0.1078 R2=0.3506 PeakMAE=0.2309 夜间非零率=18.41%
+[INFO] 测试集: 模型 RMSE 比持续性基准低 47.7%
+[INFO] 预测结果: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\predictions\two_stage_sigma3\h16_piem_asym_res_test.csv | 图: C:\Users\MoYu\Desktop\pv_prediction_scheduling_msc_new\result\prediction\figures\two_stage_sigma3\h16_piem_asym_res_test_curve.png

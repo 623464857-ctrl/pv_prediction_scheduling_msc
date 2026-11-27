@@ -1,0 +1,9 @@
+[INFO] H=16 mode=piem_asym seed=42 residual=False | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.002, 'batch_size': 128, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.3, 'cnn_channels': [16, 32], 'kernel_size': 7}
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=True use_peak_weight=True
+[INFO] H=16 mode=piem_asym seed=42 residual=False 完成: 最优 val_loss=0.007031, epochs=8, 耗时 20s -> h16_piem_asym_seed42.pt
+[INFO] H=16 mode=piem_asym seed=43 residual=False | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.002, 'batch_size': 128, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.3, 'cnn_channels': [16, 32], 'kernel_size': 7}
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=True use_peak_weight=True
+[INFO] H=16 mode=piem_asym seed=43 residual=False 完成: 最优 val_loss=0.007135, epochs=6, 耗时 15s -> h16_piem_asym_seed43.pt
+[INFO] H=16 mode=piem_asym seed=44 residual=False | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.002, 'batch_size': 128, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.3, 'cnn_channels': [16, 32], 'kernel_size': 7}
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=True use_peak_weight=True
+[INFO] H=16 mode=piem_asym seed=44 residual=False 完成: 最优 val_loss=0.006957, epochs=7, 耗时 17s -> h16_piem_asym_seed44.pt

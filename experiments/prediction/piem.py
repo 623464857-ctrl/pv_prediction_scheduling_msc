@@ -11,20 +11,54 @@ PIEM: 物理一致性包络 (Physical-consistency Envelope for PV) + 峰值感�
        软约束给梯度、硬投影保证可行, 两者互补。
 
     2) Peak-aware Loss (论文 Eq. 16 - 17)
-       W(y) = 1 + λ · exp((y - P_threshold) / P_rated), 对实测功率 y 加权 MSE,
-       抑制"均值回归 / 削峰"偏差。
+       W(y) = 1 + λ · min(max((y - P_threshold)/(P_rated - P_threshold), 0), 1),
+       对实测功率 y 加权 MSE, 抑制"均值回归 / 削峰"偏差。
+       2026-11-21 修订: 权重由原来的指数形式 1 + λ·exp((y-P_thr)/P_rated)
+       改为分段线性截顶形式 —— 阈值以下恒为 1, 满发 (y = P_rated) 处取 1 + λ。
+       默认 P_threshold = 0.7·P_rated, λ = 1.5。
+
+论文公式 ↔ 本文件实现的对应关系 (评审/复现时按此表核对):
+    论文 Eq. 12 - 13  L_phy (物理一致性软约束)      -> physical_loss()
+    论文 Eq. 14c      硬投影 ŷ = min(max(ŷ_raw,0),P_cs) -> project()
+    论文 Eq. 16       L_peak = mean(W(y)·(y-ŷ)²)     -> PeakAwareLoss.forward()
+    论文 Eq. 17       W(y) = 1 + λ·clip((y-P_thr)/(P_rated-P_thr),0,1) -> peak_weight()
+    论文 Eq. 15a      L_total = L_peak + λ_phy·L_phy  -> PIEMLoss.forward()
+    论文 Eq. 9a - 9d  动态物理上界 P_cs(t)            -> dynamic_envelope()/build_p_cs()
+    论文 Eq. 10       组件温度 NOCT 模型               -> module_temperature()
+
+四条不可动摇的设计要点 (实现时必须保持):
+    (a) L_phy 作用在**未投影的原始输出** ŷ_raw 上 (给梯度), 硬投影作用在
+        **最终输出** 上 (保证逐点可行), 两者互补;
+    (b) 峰值权重 W(y) 由**实测值** y 决定, 不参与反向传播 (只当常数权重用);
+    (c) 残差模式下, 物理约束 / 峰值损失作用在**最终输出** (base + Δ) 上,
+        不是作用在增量 Δ 上 —— 本项目的残差基准由模型 forward 内部合成
+        (见 models.CNN_BiLSTM.forward), 因此 loss 收到的 y_pred 已是 base+Δ;
+    (d) 所有功率量统一用 p.u. 口径, P_rated ≡ 1.0。
 
 量纲约定 (重要):
     本项目标签是 power_pu = power_kw / CAPACITY_KW, 因此本文件所有功率量都是 p.u.,
     P_rated ≡ 1.0 p.u. (= 390 kW)。论文里的 MW / kW 量纲一律换成 p.u.。
-    P_rated 必须取 1.0: 若误写成 390, 则 exp((y - P_threshold)/390) ≈ 1,
-    峰值权重静默失效 (不会报错, 只是"看起来没效果"); L_phy 的归一化同理。
+    P_rated 必须取 1.0: 若误写成 390, 峰值权重的归一化分母 (P_rated - P_thr)
+    与 p.u. 的 y 量纲不一致, 权重会静默失效 (不会报错, 只是"看起来没效果");
+    L_phy 的归一化同理。
 
 因果性 (严格):
     P_cs(t) 只允许使用
       - 目标时刻的日历/几何量 (由 timestamp 确定性算出, 不是未来观测), 以及
       - 输入窗口内已有的 temperature_c (特征 7) 与 ghi_wm2 (特征 6) 的最后一帧。
     绝不使用目标时刻的真实 GHI。夜间 (太阳高度角 ≤ 0) 直接令 P_cs = 0。
+
+逐步辐照 (多步预测的关键, 2026-11 审计发现并修复):
+    旧实现把"窗口最后一帧的 GHI"沿预测步保持不变 (irradiance="ghi"), 在 H=4/16
+    时该值已经过期, 晨间爬坡段包络系统性偏紧 —— 实测 (two_stage_sigma3 训练集):
+        H=1  白天实测超 P_cs 的比例 1.5%   H=4  11.4%   H=16  34.2% (最大超出 0.68 p.u.)
+    结果是 L_phy 惩罚本来正确的爬坡预测 (系统性低估), 且硬投影把正确的日出前预测
+    削到错误的低值。现改为默认的 irradiance="ghi_cs" (晴空指数持续法):
+        G_poa(t_k) = k · GHI_cs(t_k),  k = GHI_obs(last) / GHI_cs(last) ∈ [0, 1.2]
+    GHI_cs 是 Haurwitz 晴空模型 (纯几何量), 只用窗口最后一帧的实测 GHI 做标定,
+    因此既保留实测辐照的绝对水平, 又跟得上太阳几何决定的日变化形状。
+    修复后同一口径下超界比例降到 1.5% (三个步长一致), L_peak 的不可约下界
+    从 H=16 的 1.6e-2 降到 1e-6 量级。
 
 参数中的 [假设] 标记:
     LAT / LON / TZ          站址位置 (需按实际电站核对)
@@ -36,6 +70,7 @@ PIEM: 物理一致性包络 (Physical-consistency Envelope for PV) + 峰值感�
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -69,7 +104,28 @@ ETA_DEG = 1.0             # [假设] 组件综合衰减系数 (本项目数据�
 NOCT = 45.0               # [假设] 组件标称工作温度 ℃
 P_RATED_PU = 1.0          # 额定功率, p.u. 口径恒为 1.0 (= CAPACITY_KW = 390 kW)
 
-IRRADIANCE_MODES = ("ghi", "clearsky")
+IRRADIANCE_MODES = ("ghi", "ghi_cs", "clearsky")
+
+# 晴空指数持续法 (ghi_cs) 的两个保护阈值
+CS_MIN_WM2 = 50.0        # 晴空辐照低于此值时晴空指数不可靠, 退化为纯晴空曲线
+CLEAR_SKY_INDEX_MAX = 1.2   # 晴空指数 k 的上界 (防止个别异常观测放大包络)
+
+
+# ---------------------------------------------------------------------------
+# 调度层非对称考核系数的惰性读取
+# ---------------------------------------------------------------------------
+def load_penalty_weights() -> tuple[float, float]:
+    """惰性读取调度层的 OVER_PENALTY / UNDER_PENALTY (结算口径)。
+
+    用 importlib 直接按文件路径加载 experiments/scheduling/config.py, 这样
+    即使将来 config.py 引入 pulp 等重依赖, 预测层也不会被连带拉起。
+    常量不在预测层复制一份 —— 始终以调度层的口径为准。
+    """
+    cfg_path = Path(__file__).resolve().parents[1] / "scheduling" / "config.py"
+    spec = importlib.util.spec_from_file_location("_sched_config_for_piem", cfg_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return float(module.OVER_PENALTY), float(module.UNDER_PENALTY)
 
 
 # ---------------------------------------------------------------------------
@@ -94,15 +150,36 @@ class PIEMConfig:
     lambda_phy: float = PIEM_DEFAULT_LAMBDA_PHY
     peak_threshold: float = PIEM_DEFAULT_PEAK_THRESHOLD
     peak_lambda: float = PIEM_DEFAULT_PEAK_LAMBDA
-    # 辐照来源: ghi (窗口内历史 GHI, 默认) / clearsky (Haurwitz 晴空模型)
+    # 辐照来源: ghi (窗口内历史 GHI, 沿预测步不变) / ghi_cs (晴空指数持续法, 默认)
+    #           / clearsky (Haurwitz 晴空模型)
     irradiance: str = PIEM_DEFAULT_IRRADIANCE
-    # 非对称权重 (piem_asym), 从调度层 config.py 读取
-    over_penalty: float = 1.0
-    under_penalty: float = 0.5
+    # 回归目标是否裁剪到物理包络内 (min(y_true, P_cs)): 消除"不可达标签"造成的
+    # L_phy 与 L_peak 梯度冲突。权重 W(y) 仍按实测值算, 论文口径不变。
+    clip_target: bool = True
+    # ---- 消融开关 (2026-11) ------------------------------------------------
+    # use_physical = False: 整条物理一致性链路关闭 —— 不构造 P_cs、不做硬投影、
+    #   不加 L_phy 软项、不裁剪回归目标。此时损失退化为"峰值感知加权的普通 MSE"。
+    # use_peak_weight = False: W(y) ≡ 1 (退化为普通 MSE 的加权形式消失)。
+    # 两个开关默认 True, 因此不改变任何既有模式的数值行为 (旧 *_piem.json 缺这两个
+    # 字段时 from_dict 也会补成 True), 消融臂可以安全地与既有产物并列比较。
+    use_physical: bool = True
+    use_peak_weight: bool = True
+    # 非对称权重 (piem_asym): None = 不在预测层写死, 运行时惰性读调度层 config.py
+    over_penalty: float | None = None
+    under_penalty: float | None = None
     extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def resolved_penalties(self) -> tuple[float, float]:
+        """返回 (over_penalty, under_penalty); 未显式指定时惰性读取调度层常量。"""
+        over, under = self.over_penalty, self.under_penalty
+        if over is None or under is None:
+            lo, lu = load_penalty_weights()
+            over = lo if over is None else over
+            under = lu if under is None else under
+        return float(over), float(under)
 
     @classmethod
     def from_dict(cls, d: dict) -> "PIEMConfig":
@@ -116,6 +193,9 @@ class PIEMConfig:
     def save(self, path: str | Path, **extra_meta) -> Path:
         path = Path(path)
         data = self.to_dict()
+        # 落盘时写入实际生效的非对称权重, 便于复现 (而不是留 None)
+        over, under = self.resolved_penalties()
+        data["over_penalty"], data["under_penalty"] = over, under
         data.update(extra_meta)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -216,32 +296,68 @@ def dynamic_envelope(timestamps, Ta, G_poa, capacity_kw: float = CAPACITY_KW,
     return np.where(sin_a > 0, p_cs, 0.0).astype(np.float64)
 
 
+def _default_hist_ts(target_ts: np.ndarray) -> np.ndarray:
+    """由目标时刻矩阵反推"输入窗口最后一帧"的时刻 (严格因果的关键量)。
+
+    样本构造规则 (见 p5_train.target_timestamps): 窗口覆盖 df[i : i+L],
+    首个目标时刻是 df[i+L], 窗口最后一帧是 df[i+L-1], 即首个目标时刻前 15 min。
+    """
+    ts = np.asarray(target_ts)
+    if ts.ndim != 2 or ts.shape[1] == 0:
+        raise ValueError(f"target_ts 必须是 (n, H) 形状, 得到 {ts.shape}")
+    if ts.dtype == object:      # 允许传入 pd.Timestamp 组成的数组
+        ts = ts.astype("datetime64[ns]")
+    return ts[:, 0] - np.timedelta64(15, "m")
+
+
 def build_p_cs(target_ts, ta_hist, ghi_hist, irradiance: str = "ghi",
                capacity_kw: float = CAPACITY_KW, gamma_p: float = GAMMA_P,
                eta_inv: float = ETA_INV, eta_deg: float = ETA_DEG,
                p_rated_pu: float = P_RATED_PU, noct: float = NOCT,
-               lat: float = LAT, lon: float = LON, tz: int = TZ) -> np.ndarray:
+               lat: float = LAT, lon: float = LON, tz: int = TZ,
+               hist_ts=None) -> np.ndarray:
     """按辐照来源构造 P_cs (p.u.), 训练与评估共用同一份实现。
 
     target_ts : (n, H) 目标时刻 (datetime64), 逐预测步展开
     ta_hist   : (n,)   环境温度 (℃), 来自输入窗口最后一帧 (反标准化)
     ghi_hist  : (n,)   GHI (W/m²), 来自输入窗口最后一帧 (反标准化)
+    hist_ts   : (n,)   输入窗口最后一帧的时刻; 缺省时由 target_ts 反推 (首个目标 - 15 min)
 
-    irradiance = "ghi"      : G_poa ≈ 窗口内历史 GHI (本数据 GHI 本身就是晴空曲线),
-                              严格因果: 绝不使用目标时刻的真实 GHI。
+    irradiance = "ghi"      : G_poa ≈ 窗口内历史 GHI, 沿预测步保持不变。
+                              **已知缺陷**: 多步 (H=4/16) 时历史 GHI 已经"过期",
+                              晨间爬坡段包络系统性偏紧, 会惩罚本来正确的预测。
+    irradiance = "ghi_cs"   : 晴空指数持续法 (默认, 推荐)
+                              G_poa(t_k) = k · GHI_cs(t_k),
+                              k = GHI_obs(last) / GHI_cs(last) (晴空指数, 截断到 [0, 1.2]),
+                              GHI_cs 为 Haurwitz 晴空模型 (纯几何量, 由时刻确定)。
+                              这样包络既保留了"窗口内实测辐照"的绝对水平, 又跟上了
+                              太阳几何决定的日变化形状, 多步也不会在爬坡段偏紧。
+                              严格因果: 只用窗口最后一帧的实测 GHI + 目标时刻的几何量。
     irradiance = "clearsky": G_poa 由 Haurwitz 晴空模型在目标时刻算出 (纯几何量)。
 
     [假设] POA ≈ GHI (未做倾角/反射修正)。
     """
     if irradiance not in IRRADIANCE_MODES:
         raise ValueError(f"irradiance 只能是 {IRRADIANCE_MODES}, 得到 {irradiance!r}")
+    target_ts = np.asarray(target_ts)
     sin_a = solar_elevation(target_ts, lat=lat, lon=lon, tz=tz)
-    if irradiance == "clearsky":
+    ghi_hist = np.asarray(ghi_hist, dtype=float)
+    if irradiance == "ghi":
+        # 窗口内历史值, 沿预测步保持不变
+        g_poa = _broadcast(ghi_hist[:, None], sin_a.shape)
+    elif irradiance == "ghi_cs":
+        cs_steps = haurwitz_ghi(sin_a)                       # (n, H) 各预测步的晴空辐照
+        hist_ts = _default_hist_ts(target_ts) if hist_ts is None else np.asarray(hist_ts)
+        cs_last = haurwitz_ghi(solar_elevation(hist_ts, lat=lat, lon=lon, tz=tz))  # (n,)
+        # 晴空指数 k: 晴空辐照太弱 (日出/日落附近) 时不可靠, 退化为 k = 1 (纯晴空)
+        k = np.where(cs_last >= CS_MIN_WM2,
+                     np.clip(ghi_hist / np.maximum(cs_last, 1e-6), 0.0, CLEAR_SKY_INDEX_MAX),
+                     1.0)
+        g_poa = _broadcast(k[:, None] * cs_steps, sin_a.shape)
+    else:  # clearsky
         g_poa = haurwitz_ghi(sin_a)
-    else:  # ghi: 窗口内历史值, 沿预测步保持不变
-        g_poa = _broadcast(np.asarray(ghi_hist, dtype=float)[:, None], sin_a.shape)
     g_poa = np.where(sin_a > 0, g_poa, 0.0)
-    return dynamic_envelope(np.asarray(target_ts),
+    return dynamic_envelope(target_ts,
                              np.asarray(ta_hist, dtype=float)[:, None], g_poa,
                              capacity_kw=capacity_kw, gamma_p=gamma_p, eta_inv=eta_inv,
                              eta_deg=eta_deg, p_rated_pu=p_rated_pu, noct=noct,
@@ -274,14 +390,17 @@ class PcsBuilder:
         ghi = last[:, self.i_ghi] * self.x_std[self.i_ghi] + self.x_mean[self.i_ghi]
         return ta, ghi
 
-    def build(self, target_ts, ta_hist, ghi_hist) -> np.ndarray:
-        """构造 P_cs (p.u.), 形状与 target_ts 相同 (n, H)。"""
+    def build(self, target_ts, ta_hist, ghi_hist, hist_ts=None) -> np.ndarray:
+        """构造 P_cs (p.u.), 形状与 target_ts 相同 (n, H)。
+
+        hist_ts 是输入窗口最后一帧的时刻 (缺省时由 target_ts 反推)。
+        """
         c = self.cfg
         return build_p_cs(target_ts, ta_hist, ghi_hist, irradiance=c.irradiance,
                           capacity_kw=c.capacity_kw, gamma_p=c.gamma_p,
                           eta_inv=c.eta_inv, eta_deg=c.eta_deg,
                           p_rated_pu=c.p_rated_pu, noct=c.noct,
-                          lat=c.lat, lon=c.lon, tz=c.tz)
+                          lat=c.lat, lon=c.lon, tz=c.tz, hist_ts=hist_ts)
 
 
 # ---------------------------------------------------------------------------
@@ -325,28 +444,53 @@ def project_tensor(y_raw: torch.Tensor, timestamps, Ta, G_poa, **kw) -> torch.Te
 # ---------------------------------------------------------------------------
 def peak_weight(y: torch.Tensor, p_threshold: float = PIEM_DEFAULT_PEAK_THRESHOLD,
                 lam: float = PIEM_DEFAULT_PEAK_LAMBDA, p_rated_pu: float = P_RATED_PU) -> torch.Tensor:
-    """W(y) = 1 + λ · exp((y - P_threshold) / P_rated) (论文 Eq. 17)。
+    """W(y) = 1 + λ · min( max( (y - P_threshold) / (P_rated - P_threshold), 0 ), 1 )
 
-    y 是实测功率 (p.u.) —— 权重由真实值决定, 不是预测值。
-    p_rated_pu 必须为 1.0: 若误用 390, exp((y-0.7)/390) ≈ 1, 权重失效。
+    分段线性"截顶"权重 (2026-11-21 修订, 替代原来的指数形式):
+        - 阈值以下 (y ≤ P_threshold):  W ≡ 1        —— 低功率区间不加权, 与普通 MSE 一致
+        - 阈值以上 (P_threshold < y < P_rated):  W 从 1 线性升到 1 + λ
+        - 满发 (y ≥ P_rated):  W ≡ 1 + λ       —— 上限封顶, 超发样本不再额外加权
+
+    默认参数: P_threshold = 0.7 · P_rated, λ = 1.5, P_rated = 1.0 p.u.
+    (即 0.7 ↔ 273 kW, 满发权重 2.5)。
+
+    y 是实测功率 (p.u.) —— 权重由真实值决定, 不是预测值, 因此不参与反向传播。
+    p_rated_pu 必须为 1.0 (p.u. 口径): 若误用 390, 归一化分母 (390 - 0.7) 与
+    分子 y (p.u.) 量纲不一致, 权重会被错误地压到 1 附近而静默失效。
     """
-    return 1.0 + lam * torch.exp((y - p_threshold) / p_rated_pu)
+    span = float(p_rated_pu) - float(p_threshold)
+    if span <= 0:  # 阈值 ≥ 额定: 退化为"是否超过阈值"的硬阶跃, 避免除零
+        return 1.0 + lam * (y > p_threshold).to(y.dtype)
+    ratio = torch.clamp((y - p_threshold) / span, min=0.0, max=1.0)
+    return 1.0 + lam * ratio
 
 
 class PeakAwareLoss(nn.Module):
-    """L_peak = mean(W(y) · (y - ŷ)²) (论文 Eq. 16)。ŷ 应为投影后的预测。"""
+    """L_peak = mean(W(y) · (y - ŷ)²) (论文 Eq. 16)。ŷ 应为投影后的预测。
+
+    target 参数: 回归目标。缺省等于 y_true; 传入包络裁剪后的目标 y_eff 时,
+    权重 W(y) 仍由**实测值** y_true 决定 (论文 Eq. 17 的口径不变)。
+    """
 
     def __init__(self, p_threshold: float = PIEM_DEFAULT_PEAK_THRESHOLD,
                  lam: float = PIEM_DEFAULT_PEAK_LAMBDA,
-                 p_rated_pu: float = P_RATED_PU):
+                 p_rated_pu: float = P_RATED_PU,
+                 use_peak_weight: bool = True):
         super().__init__()
         self.p_threshold = p_threshold
         self.lam = lam
         self.p_rated_pu = p_rated_pu
+        # 消融开关: False 时 W(y) ≡ 1 (退化为普通 MSE)
+        self.use_peak_weight = use_peak_weight
 
-    def forward(self, y_true: torch.Tensor, y_pred: torch.Tensor) -> torch.Tensor:
-        w = peak_weight(y_true, self.p_threshold, self.lam, self.p_rated_pu)
-        return (w * (y_true - y_pred) ** 2).mean()
+    def forward(self, y_true: torch.Tensor, y_pred: torch.Tensor,
+                target: torch.Tensor | None = None) -> torch.Tensor:
+        tgt = y_true if target is None else target
+        if self.use_peak_weight:
+            w = peak_weight(y_true, self.p_threshold, self.lam, self.p_rated_pu)
+        else:
+            w = torch.ones_like(y_true)
+        return (w * (tgt - y_pred) ** 2).mean()
 
 
 class AsymPeakAwareLoss(PeakAwareLoss):
@@ -359,17 +503,31 @@ class AsymPeakAwareLoss(PeakAwareLoss):
     def __init__(self, p_threshold: float = PIEM_DEFAULT_PEAK_THRESHOLD,
                  lam: float = PIEM_DEFAULT_PEAK_LAMBDA,
                  p_rated_pu: float = P_RATED_PU,
-                 over_penalty: float = 1.0, under_penalty: float = 0.5):
-        super().__init__(p_threshold, lam, p_rated_pu)
+                 over_penalty: float | None = None,
+                 under_penalty: float | None = None,
+                 use_peak_weight: bool = True):
+        super().__init__(p_threshold, lam, p_rated_pu, use_peak_weight=use_peak_weight)
+        # None 表示运行时从调度层 config.py 惰性读取 (预测层不复制常量)
         self.over_penalty = over_penalty
         self.under_penalty = under_penalty
+        if over_penalty is None or under_penalty is None:
+            lo, lu = load_penalty_weights()
+            self.over_penalty = lo if over_penalty is None else over_penalty
+            self.under_penalty = lu if under_penalty is None else under_penalty
 
-    def forward(self, y_true: torch.Tensor, y_pred: torch.Tensor) -> torch.Tensor:
-        w = peak_weight(y_true, self.p_threshold, self.lam, self.p_rated_pu)
+    def forward(self, y_true: torch.Tensor, y_pred: torch.Tensor,
+                target: torch.Tensor | None = None) -> torch.Tensor:
+        tgt = y_true if target is None else target
+        # 与对称分支一致: use_peak_weight=False 时 W(y) ≡ 1 (退化为普通 MSE 的符号加权)
+        if self.use_peak_weight:
+            w = peak_weight(y_true, self.p_threshold, self.lam, self.p_rated_pu)
+        else:
+            w = torch.ones_like(y_true)
+        # 偏差方向与**实测值**比较 (调度层结算口径: 申报 vs 实际), 不受目标裁剪影响
         c = torch.where(y_pred > y_true,
                         torch.full_like(y_true, self.over_penalty),
                         torch.full_like(y_true, self.under_penalty))
-        return (w * c * (y_true - y_pred) ** 2).mean()
+        return (w * c * (tgt - y_pred) ** 2).mean()
 
 
 # ---------------------------------------------------------------------------
@@ -389,24 +547,93 @@ class PIEMLoss(nn.Module):
         self.cfg = cfg
         self.asymmetric = asymmetric
         if asymmetric:
+            # 非对称权重: 预测层不复制常量, 由调度层 config.py 惰性给出
+            over, under = cfg.resolved_penalties()
             self.peak = AsymPeakAwareLoss(cfg.peak_threshold, cfg.peak_lambda,
-                                          cfg.p_rated_pu, cfg.over_penalty,
-                                          cfg.under_penalty)
+                                          cfg.p_rated_pu, over, under,
+                                          use_peak_weight=cfg.use_peak_weight)
         else:
             self.peak = PeakAwareLoss(cfg.peak_threshold, cfg.peak_lambda,
-                                       cfg.p_rated_pu)
+                                       cfg.p_rated_pu,
+                                       use_peak_weight=cfg.use_peak_weight)
         self.lambda_phy = cfg.lambda_phy
 
     def forward(self, y_true: torch.Tensor, y_raw: torch.Tensor, p_cs) -> torch.Tensor:
-        y_hat = project(y_raw, p_cs)          # 硬投影: 逐点可行
-        l_peak = self.peak(y_true, y_hat)     # 峰值感知 (对称或非对称)
-        l_phy = physical_loss(y_raw, p_cs, self.cfg.p_rated_pu)   # 软约束: 越界惩罚
-        return l_peak + self.lambda_phy * l_phy
+        total, _ = self.forward_with_parts(y_true, y_raw, p_cs)
+        return total
+
+    def forward_with_parts(self, y_true: torch.Tensor, y_raw: torch.Tensor,
+                           p_cs) -> tuple[torch.Tensor, dict]:
+        """返回 (总损失, 各分项), 供训练日志写 history json。
+
+        y_raw 必须是**未投影的最终输出** (残差模式下 = base + Δ):
+          - L_peak 作用在 project(y_raw, P_cs) 上 (论文 Eq. 16)
+          - L_phy  作用在 y_raw 本身 (未投影), 给越界梯度 (论文 Eq. 12 - 13)
+
+        目标裁剪 (clip_target=True):
+            实测值 y 可能略高于物理上界 P_cs (约 1.5% 的样本, 最多 ~0.05 p.u.)。
+            由于投影后 ŷ ≤ P_cs, 把回归目标设成 y 会产生两个互相打架的梯度:
+            L_phy 拉低 ŷ、L_peak 把 ŷ 往 P_cs 之外拉 —— 且该点的损失下界不可达。
+            因此把回归目标裁到 y_eff = min(y_true, P_cs) (包络内可达),
+            权重 W(y) 仍按实测值 y_true 计算 (论文 Eq. 17 口径不变)。
+        """
+        if self.cfg.use_physical:
+            # 完整物理一致性: 硬投影 (逐点可行) + 目标裁剪 + L_phy 软约束
+            p_cs_t = torch.as_tensor(p_cs, dtype=y_raw.dtype, device=y_raw.device)
+            y_hat = project(y_raw, p_cs_t)             # 硬投影: 逐点可行
+            y_target = y_true
+            if self.cfg.clip_target:
+                y_target = torch.clamp(y_true, min=0.0)
+                y_target = torch.minimum(y_target, p_cs_t)
+            l_peak = self.peak(y_true, y_hat, target=y_target)   # 峰值感知 (对称或非对称)
+            l_phy = physical_loss(y_raw, p_cs_t, self.cfg.p_rated_pu)   # 软约束: 越界惩罚
+            total = l_peak + self.lambda_phy * l_phy
+        else:
+            # 消融: 关闭整条物理一致性链路 —— 不投影、不裁剪目标、不加 L_phy
+            l_peak = self.peak(y_true, y_raw, target=y_true)
+            l_phy = torch.zeros((), dtype=y_raw.dtype, device=y_raw.device)
+            total = l_peak
+        parts = {
+            "total": float(total.detach()),
+            "peak": float(l_peak.detach()),
+            "phy": float(l_phy.detach()),
+        }
+        return total, parts
 
     def parts(self, y_true: torch.Tensor, y_raw: torch.Tensor, p_cs) -> dict:
         """返回各分项 (仅用于日志/调试)。"""
-        y_hat = project(y_raw, p_cs)
+        if not self.cfg.use_physical:
+            return {
+                "peak": float(self.peak(y_true, y_raw, target=y_true)),
+                "phy": 0.0,
+            }
+        p_cs_t = torch.as_tensor(p_cs, dtype=y_raw.dtype, device=y_raw.device)
+        y_hat = project(y_raw, p_cs_t)
+        y_target = y_true
+        if self.cfg.clip_target:
+            y_target = torch.minimum(torch.clamp(y_true, min=0.0), p_cs_t)
         return {
-            "peak": float(self.peak(y_true, y_hat)),
-            "phy": float(physical_loss(y_raw, p_cs, self.cfg.p_rated_pu)),
+            "peak": float(self.peak(y_true, y_hat, target=y_target)),
+            "phy": float(physical_loss(y_raw, p_cs_t, self.cfg.p_rated_pu)),
         }
+
+
+def compose_final(y_pred_raw: torch.Tensor, extra: dict | None = None) -> torch.Tensor:
+    """把网络输出合成"最终输出" (残差模式: base + Δ)。
+
+    extra (由训练循环传入) 可含:
+        base            : (B, H) 残差基准, 可为 None
+        y_pred_is_delta : bool, True 表示 y_pred_raw 是增量 Δ, 需要加上 base
+
+    论文要点 (c): 物理约束与峰值损失作用在**最终输出**上, 不是作用在增量 Δ 上。
+    非残差模式 (base 为 None) 时 y_pred_raw 本身就是最终输出, 原样返回。
+    """
+    if not extra:
+        return y_pred_raw
+    base = extra.get("base")
+    if base is None or not extra.get("y_pred_is_delta", False):
+        return y_pred_raw
+    base = torch.as_tensor(base, dtype=y_pred_raw.dtype, device=y_pred_raw.device)
+    if base.dim() == 1:
+        base = base.unsqueeze(-1)
+    return base + y_pred_raw

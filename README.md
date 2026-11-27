@@ -42,17 +42,30 @@ data/
 
 result/
 ├── prediction/                  样本、超参数、模型、预测结果、图
+│   ├── ablation/records/        消融结果的不可变快照 (含 SHA-256 追溯清单)
+│   ├── archive/expweight_v1/    权重改版前的 v1 基线 (对比分析依赖)
+│   ├── grid_tau_lambda_*/       τ × λ 网格实验产物
+│   └── samples/                 p3 生成的滑动窗口数组 (可再生, 已被 .gitignore 忽略)
 └── scheduling/                  逐时段调度结果、汇总表、图
 
+scripts/                         结果固化与工作区清理的可复用脚本
+├── record_ablation_results.py   固化一次消融结果快照 + SHA-256 追溯清单
+├── cleanup_redundant_files.py   清理产物目录内的重复件
+├── cleanup_workspace.py         清理跨目录重复件 + Git 内部垃圾
+├── cleanup_samples_arrays.py    删除可再生的样本数组
+└── rebuild_cleanup_report.py    依据保留副本反推重建清理报告
+
+reports/                         实验报告
+└── 工作区清理总览_20261127.md    本轮清理的范围、判定原则与未删项说明
+
 logs/                            每个脚本的运行日志
-_archive/                        已不使用的旧脚本和旧结果
 ```
 
 ## 运行
 
 ```bash
-# 预测层 (H=1, 提前 15 分钟)
-python -m experiments.prediction.p3_prepare_samples
+# 预测层
+python -m experiments.prediction.p3_prepare_samples --horizon 1 4 16
 python -m experiments.prediction.p4_search_hparams          # 可选, 约 1 小时; 目前未运行, 使用默认超参数
 python -m experiments.prediction.p5_train --seeds 42 43 44
 python -m experiments.prediction.p6_evaluate --seeds 42 43 44
@@ -66,6 +79,10 @@ python -m experiments.scheduling.s2_run_dispatch            # 约 10 分钟
 p1、p2 一般不需要重跑: 用当前的原始天气文件 (重新下载过, 坐标已更新) 重跑会得到与现有
 `Bozhou_1_cleaned.csv` 不同的结果, 现有实验都基于现有的 cleaned 文件。
 
+`result/prediction/samples/` 下的滑动窗口数组是可再生产物, 已被清理删除; 需要训练或评估时
+先执行上面的 `p3_prepare_samples` 重新生成 (已验证逐字节一致)。清理范围与未删项见
+[reports/工作区清理总览_20261127.md](reports/工作区清理总览_20261127.md)。
+
 ## 预测层
 
 详细说明 (每个脚本的输入、输出、逻辑, 当前结果): [docs/模型结构与代码组成详解.md](docs/模型结构与代码组成详解.md)
@@ -76,10 +93,13 @@ p1、p2 一般不需要重跑: 用当前的原始天气文件 (重新下载过, 
 - **模型**: Conv1d×2 → 双向 LSTM → Linear
 - **划分**: 按时间 70% / 15% / 15%, 测试集为 2026-08-04 10:00 ~ 08-31
 - **基准**: 持续性预测 (下一时刻 = 当前时刻), 测试集 RMSE 0.0911
+- **损失函数**: 默认为 MSE; 另有物理一致性包络 (PIEM) 与非对称 PIEM, 设计与对照实验见 [reports/PIEM损失函数实验报告.md](reports/PIEM损失函数实验报告.md)
 
 ## 调度层
 
 详细说明 (每个脚本的输入、输出、逻辑, 当前结果): [docs/模型结构与代码组成详解.md](docs/模型结构与代码组成详解.md)
+
+架构说明 (分层设计、模块职责、接口契约、参数体系、扩展指南、已知问题): [docs/调度层架构说明.md](docs/调度层架构说明.md)
 
 - **目标**: 总运行成本最小 = 购电费 − 售电收入 + 储能运行成本 + 弃光惩罚 + 柔性负荷补偿
 - **约束**: 功率平衡、光伏出力上限、储能充放电互斥与 SOC、充电负荷最多推迟 2 小时、联络线容量、购售电互斥

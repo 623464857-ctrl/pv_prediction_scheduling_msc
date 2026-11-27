@@ -1,0 +1,12 @@
+[INFO] H=16 mode=piem_nophy seed=42 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
+[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=False use_peak_weight=True
+[INFO] H=16 mode=piem_nophy seed=42 residual=True 完成: 最优 val_loss=0.009411, epochs=6, 耗时 10s -> h16_piem_nophy_seed42_res.pt
+[INFO] H=16 mode=piem_nophy seed=43 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
+[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=False use_peak_weight=True
+[INFO] H=16 mode=piem_nophy seed=43 residual=True 完成: 最优 val_loss=0.009913, epochs=6, 耗时 8s -> h16_piem_nophy_seed43_res.pt
+[INFO] H=16 mode=piem_nophy seed=44 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
+[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
+[INFO] PIEM 配置: λ_phy=0.100 P_threshold=0.700 λ_peak=1.500 辐照=ghi_cs γ_P=-0.0035 η_inv=0.97 η_deg=1.00 NOCT=45.0 | 非对称权重 OVER=1.00 UNDER=0.50 | 消融开关 use_physical=False use_peak_weight=True
+[INFO] H=16 mode=piem_nophy seed=44 residual=True 完成: 最优 val_loss=0.010691, epochs=8, 耗时 10s -> h16_piem_nophy_seed44_res.pt

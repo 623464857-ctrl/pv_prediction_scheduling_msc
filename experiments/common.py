@@ -14,16 +14,10 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
-# 配置后缀（由 run_4configs.py 动态设置，格式如 "simple_sigma3"）
-# 各配置使用独立的子目录避免结果冲突
+# 配置后缀 (当前生效的清洗配置, 格式如 "two_stage_sigma3")
+# 各配置使用独立的子目录避免结果冲突; 改这一行即可整体切换
 # ---------------------------------------------------------------------------
-_CFG_SUFFIX = "two_stage_sigma3"  # run_4configs
-
-
-def set_config_suffix(suffix: str) -> None:
-    """run_4configs.py 调用此函数设置配置后缀，各子目录自动带上后缀"""
-    global _CFG_SUFFIX
-    _CFG_SUFFIX = suffix
+_CFG_SUFFIX = "two_stage_sigma3"
 
 
 def _cfg_subdir(base: Path) -> Path:
@@ -83,9 +77,9 @@ SITE_TZ = 8                            # [假设] 东八区 (UTC+8)
 
 # PIEM (物理一致性包络 + 峰值感知损失) 的默认超参, CLI 的默认值也取自这里
 PIEM_DEFAULT_LAMBDA_PHY = 0.1          # [假设] 论文未给具体值, 取量级相当的小权重
-PIEM_DEFAULT_PEAK_THRESHOLD = 0.7      # [假设] 峰值阈值 (p.u.), 对应 0.7 * 390 kW
-PIEM_DEFAULT_PEAK_LAMBDA = 1.5         # [假设] 峰值权重系数 λ
-PIEM_DEFAULT_IRRADIANCE = "ghi"        # 辐照来源: ghi (窗口内历史 GHI) / clearsky
+PIEM_DEFAULT_PEAK_THRESHOLD = 0.7      # [假设] 峰值阈值 (p.u.) = 0.7 · P_rated (P_rated ≡ 1.0 p.u.), 即 273 kW
+PIEM_DEFAULT_PEAK_LAMBDA = 1.5         # [假设] 峰值权重系数 λ (满发处权重 = 1 + λ = 2.5)
+PIEM_DEFAULT_IRRADIANCE = "ghi_cs"      # 辐照来源: ghi_cs (晴空指数持续法, 默认) / ghi / clearsky
 
 # 默认超参数 (没有搜索结果时使用)
 DEFAULT_PARAMS = {
@@ -119,7 +113,7 @@ def set_seed(seed: int) -> None:
 
 
 def sample_dir(horizon: int) -> Path:
-    """配置特定的样本目录，如 result/prediction/samples/simple_sigma3/h1_lb16/"""
+    """配置特定的样本目录，如 result/prediction/samples/two_stage_sigma3/h1_lb16/"""
     base = PRED_RESULT_DIR / "samples"
     if _CFG_SUFFIX:
         base = base / _CFG_SUFFIX

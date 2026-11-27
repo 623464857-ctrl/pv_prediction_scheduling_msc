@@ -1,9 +1,0 @@
-[INFO] H=16 mode=optuna seed=42 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
-[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
-[INFO] H=16 mode=optuna seed=42 residual=True 完成: 最优 val_loss=0.008834, epochs=6, 耗时 6s -> h16_optuna_seed42_res.pt
-[INFO] H=16 mode=optuna seed=43 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
-[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
-[INFO] H=16 mode=optuna seed=43 residual=True 完成: 最优 val_loss=0.009503, epochs=6, 耗时 5s -> h16_optuna_seed43_res.pt
-[INFO] H=16 mode=optuna seed=44 residual=True | train=12287 val=2632 | 超参数来源: best_params_h16_optuna.json | {'lr': 0.005, 'batch_size': 64, 'hidden_size': 32, 'num_layers': 1, 'dropout': 0.2, 'cnn_channels': [64, 128], 'kernel_size': 7}
-[INFO] 残差模式: 基准 = 输入窗口最后一步实测功率 (power_pu_lag_0), 反标准化均值=0.159802 标准差=0.226877
-[INFO] H=16 mode=optuna seed=44 residual=True 完成: 最优 val_loss=0.009642, epochs=9, 耗时 7s -> h16_optuna_seed44_res.pt
